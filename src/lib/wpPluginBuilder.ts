@@ -31,7 +31,7 @@ export interface WpPluginBuildConfig {
 
 export const DEFAULT_WP_PLUGIN_CONFIG: WpPluginBuildConfig = {
   pluginName: 'Scribd Downloader Pro',
-  pluginVersion: '3.0.0',
+  pluginVersion: '3.1.0',
   authorName: 'ScribdDownloader Admin',
   remoteApiUrl: '',
   remoteApiKey: 'sk_admin_scribd_live_9f8e7d6c5b4a3f2e1d0c',
@@ -169,10 +169,10 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
       .replace(/\n/g, ' ');
 
   // --------------------------------------------------------------------------
-  // 1. FRONTEND JAVASCRIPT ENGINE (v3.0.0 Ultra-Fast Direct + Server Turbo)
+  // 1. FRONTEND JAVASCRIPT ENGINE (v3.1.0 HD Lossless & Cached Fast PDF)
   // --------------------------------------------------------------------------
   const frontendJs = `/**
- * Scribd Downloader Pro v3.0.0 — Ultra-Fast Direct CDN & Turbo PDF Engine
+ * Scribd Downloader Pro v3.1.0 — HD Lossless & Fast Cached PDF Engine
  */
 (function () {
   'use strict';
@@ -183,6 +183,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
     remoteApiUrl: '',
     remoteApiKey: '',
     pdfPageSize: 'A4',
+    pdfQuality: 'hd',
     fetchBtnText: 'Fetch Document',
     downloadBtnText: 'Download PDF',
     fetchBtnAdUrl: '',
@@ -191,6 +192,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
   };
 
   var DOC_MEMORY_CACHE = {};
+  var IMG_DATA_CACHE = {};
 
   function extractScribdId(input) {
     if (!input) return null;
@@ -500,12 +502,55 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
     });
   }
 
+  function buildSharpWsrvUrl(imageUrl, width) {
+    var isPng = /\\.png(?:[?#]|$)/i.test(imageUrl || '');
+    var url = 'https://wsrv.nl/?url=' + encodeURIComponent(imageUrl);
+    if (width) {
+      url += '&w=' + width;
+    }
+    if (!width && CFG.pdfQuality === 'balanced') {
+      return url + '&output=jpg&q=85';
+    }
+    return isPng ? (url + '&output=png') : (url + '&q=100');
+  }
+
+  function applySharpImgWithFallback(imgEl, originalUrl, thumbWidth) {
+    if (!imgEl || !originalUrl) return;
+    if (thumbWidth) {
+      imgEl.src = buildSharpWsrvUrl(originalUrl, thumbWidth);
+      return;
+    }
+    imgEl.onerror = function () {
+      imgEl.onerror = null;
+      imgEl.src = buildSharpWsrvUrl(originalUrl);
+    };
+    imgEl.src = originalUrl;
+  }
+
+  function readImageDimensions(dataUrl) {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () {
+        resolve({ width: img.naturalWidth || 0, height: img.naturalHeight || 0 });
+      };
+      img.onerror = function () {
+        resolve({ width: 0, height: 0 });
+      };
+      img.src = dataUrl;
+    });
+  }
+
   function fetchImageAsDataUrl(imageUrl) {
-    var candidates = [
-      'https://wsrv.nl/?url=' + encodeURIComponent(imageUrl) + '&output=jpg',
-      'https://wsrv.nl/?url=' + encodeURIComponent(imageUrl) + '&w=1400&output=jpg',
-      CFG.ajaxUrl + '?action=sdp_proxy_asset&url=' + encodeURIComponent(imageUrl)
-    ];
+    var qualityMode = CFG.pdfQuality === 'balanced' ? 'balanced' : 'hd';
+    var cacheKey = qualityMode + ':' + imageUrl;
+    if (IMG_DATA_CACHE[cacheKey]) {
+      return Promise.resolve(IMG_DATA_CACHE[cacheKey]);
+    }
+
+    var sharpFallback = buildSharpWsrvUrl(imageUrl);
+    var candidates = qualityMode === 'balanced'
+      ? [sharpFallback, imageUrl, CFG.ajaxUrl + '?action=sdp_proxy_asset&url=' + encodeURIComponent(imageUrl)]
+      : [imageUrl, CFG.ajaxUrl + '?action=sdp_proxy_asset&url=' + encodeURIComponent(imageUrl), sharpFallback];
 
     return new Promise(function (resolve) {
       var idx = 0;
@@ -515,19 +560,39 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
           return;
         }
         var currentUrl = candidates[idx++];
-        fetch(currentUrl)
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 4000) : null;
+        fetch(currentUrl, ctrl ? { signal: ctrl.signal } : undefined)
           .then(function (r) {
+            if (timer) clearTimeout(timer);
             if (!r.ok) throw new Error('Status ' + r.status);
             return r.blob();
           })
           .then(function (blob) {
             if (!blob || blob.size < 400) throw new Error('Empty image');
             var reader = new FileReader();
-            reader.onloadend = function () { resolve(reader.result); };
+            reader.onloadend = function () {
+              var dataUrl = String(reader.result || '');
+              var isPng =
+                (blob.type && blob.type.toLowerCase().indexOf('png') !== -1) ||
+                dataUrl.indexOf('data:image/png') === 0 ||
+                /\\.png(?:[?#]|$)/i.test(imageUrl);
+              readImageDimensions(dataUrl).then(function (dims) {
+                var resultObj = {
+                  dataUrl: dataUrl,
+                  format: isPng ? 'PNG' : 'JPEG',
+                  width: dims.width,
+                  height: dims.height
+                };
+                IMG_DATA_CACHE[cacheKey] = resultObj;
+                resolve(resultObj);
+              });
+            };
             reader.onerror = function () { tryNext(); };
             reader.readAsDataURL(blob);
           })
           .catch(function () {
+            if (timer) clearTimeout(timer);
             tryNext();
           });
       }
@@ -644,7 +709,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
 
       if (pageObj && pageObj.imageUrl) {
         slideImg.style.display = 'block';
-        slideImg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(pageObj.imageUrl) + '&output=jpg';
+        applySharpImgWithFallback(slideImg, pageObj.imageUrl);
         slideText.style.display = 'none';
       } else if (pageObj && pageObj.jsonpUrl) {
         slideImg.style.display = 'none';
@@ -673,14 +738,14 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
       var thumbBtn = thumbsStrip.querySelector('[data-page-num="' + p.pageNumber + '"]');
       if (thumbBtn && !thumbBtn.querySelector('img')) {
         var timg = document.createElement('img');
-        timg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(p.imageUrl) + '&w=140&output=jpg';
+        applySharpImgWithFallback(timg, p.imageUrl, 160);
         timg.loading = 'lazy';
         thumbBtn.insertBefore(timg, thumbBtn.firstChild);
       }
       var gridCard = pagesGridList.querySelector('[data-grid-page="' + p.pageNumber + '"]');
       if (gridCard && !gridCard.querySelector('img')) {
         var gimg = document.createElement('img');
-        gimg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(p.imageUrl) + '&output=jpg';
+        applySharpImgWithFallback(gimg, p.imageUrl);
         gimg.loading = 'lazy';
         gridCard.appendChild(gimg);
       }
@@ -698,7 +763,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
         btn.className = 'sdp-thumb-item' + (p.pageNumber === activePage ? ' active' : '');
         if (p.imageUrl) {
           var timg = document.createElement('img');
-          timg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(p.imageUrl) + '&w=140&output=jpg';
+          applySharpImgWithFallback(timg, p.imageUrl, 160);
           timg.loading = 'lazy';
           btn.appendChild(timg);
         }
@@ -722,7 +787,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
 
         if (p.imageUrl) {
           var gimg = document.createElement('img');
-          gimg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(p.imageUrl) + '&output=jpg';
+          applySharpImgWithFallback(gimg, p.imageUrl);
           gimg.loading = 'lazy';
           card.appendChild(gimg);
         } else if (p.text) {
@@ -871,13 +936,13 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
         }
 
         var format = (CFG.pdfPageSize || 'A4').toLowerCase() === 'letter' ? 'letter' : 'a4';
-        var pdf = new jspdfNs.jsPDF({ orientation: 'p', unit: 'pt', format: format });
-        var pageWidth = pdf.internal.pageSize.getWidth();
-        var pageHeight = pdf.internal.pageSize.getHeight();
+        var baseW = format === 'letter' ? 612 : 595.28;
+        var baseH = format === 'letter' ? 792 : 841.89;
+        var pdf = null;
 
-        var dataUrls = new Array(total);
+        var imgInfos = new Array(total);
         var completed = 0;
-        var IMG_BATCH = 12;
+        var IMG_BATCH = 16;
 
         for (var b = 0; b < total; b += IMG_BATCH) {
           var batchIndices = [];
@@ -890,7 +955,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
               await resolveSinglePageIfNeeded(p, currentDoc.assetPrefix);
             }
             if (p.imageUrl) {
-              dataUrls[idx] = await fetchImageAsDataUrl(p.imageUrl);
+              imgInfos[idx] = await fetchImageAsDataUrl(p.imageUrl);
             }
             completed++;
             var pct = Math.round((completed / total) * 100);
@@ -901,20 +966,48 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
         }
 
         for (var i = 0; i < total; i++) {
-          if (i > 0) pdf.addPage(format, 'p');
           var p = currentDoc.pages[i];
+          var info = imgInfos[i];
+          var targetW = baseW;
+          var targetH = baseH;
+          var orient = 'p';
+
+          if (info && info.width > 10 && info.height > 10) {
+            var ratio = info.height / info.width;
+            if (info.width > info.height) {
+              orient = 'l';
+              targetW = Math.max(baseW, baseH);
+              targetH = Math.max(200, Math.round(targetW * ratio));
+            } else {
+              orient = 'p';
+              targetW = baseW;
+              targetH = Math.max(200, Math.round(targetW * ratio));
+            }
+          }
+
+          if (!pdf) {
+            pdf = new jspdfNs.jsPDF({ orientation: orient, unit: 'pt', format: [targetW, targetH] });
+          } else {
+            pdf.addPage([targetW, targetH], orient);
+          }
+
           var addedImage = false;
-          if (dataUrls[i]) {
+          if (info && info.dataUrl) {
             try {
-              pdf.addImage(dataUrls[i], 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
+              pdf.addImage(info.dataUrl, info.format || 'PNG', 0, 0, targetW, targetH, undefined, 'NONE');
               addedImage = true;
-            } catch (imgErr) {}
+            } catch (imgErr) {
+              try {
+                pdf.addImage(info.dataUrl, info.format === 'PNG' ? 'JPEG' : 'PNG', 0, 0, targetW, targetH, undefined, 'NONE');
+                addedImage = true;
+              } catch (imgErr2) {}
+            }
           }
 
           if (!addedImage) {
             pdf.setFontSize(11);
             var txt = p.text || ('Document #' + currentDoc.id + ' - Page ' + p.pageNumber);
-            var lines = pdf.splitTextToSize(txt, pageWidth - 72);
+            var lines = pdf.splitTextToSize(txt, targetW - 72);
             pdf.text(lines.slice(0, 48), 36, 48);
           }
         }
@@ -955,7 +1048,7 @@ export function generateWordPressPluginZip(cfg: WpPluginBuildConfig): Uint8Array
   // --------------------------------------------------------------------------
   // 2. FRONTEND CSS STYLESHEET
   // --------------------------------------------------------------------------
-  const frontendCss = `/* Scribd Downloader Pro v3.0.0 — Clean Modern Responsive WordPress Styles */
+  const frontendCss = `/* Scribd Downloader Pro v3.1.0 — Clean Modern Responsive WordPress Styles */
 @keyframes sdp-spin {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
@@ -1411,6 +1504,7 @@ class Scribd_Downloader_Pro {
             'download_btn_text'       => '${escPhp(cfg.defaultDownloadBtnText)}',
             'primary_color'           => '${escPhp(cfg.primaryColor)}',
             'pdf_page_size'           => 'A4',
+            'pdf_quality'             => 'hd',
             'anti_block_mode'         => '${escPhp(cfg.antiBlockMode)}',
             'remote_api_url'          => '${escPhp(cfg.remoteApiUrl)}',
             'remote_api_key'          => '${escPhp(cfg.remoteApiKey)}',
@@ -1469,6 +1563,9 @@ class Scribd_Downloader_Pro {
         $pdf_size = isset($input['pdf_page_size']) ? $input['pdf_page_size'] : 'A4';
         $clean['pdf_page_size']          = in_array($pdf_size, array('A4', 'LETTER'), true) ? $pdf_size : 'A4';
 
+        $pdf_qual = isset($input['pdf_quality']) ? $input['pdf_quality'] : 'hd';
+        $clean['pdf_quality']            = in_array($pdf_qual, array('hd', 'balanced'), true) ? $pdf_qual : 'hd';
+
         $ab_mode = isset($input['anti_block_mode']) ? $input['anti_block_mode'] : 'hybrid-auto';
         $clean['anti_block_mode']        = in_array($ab_mode, array('hybrid-auto', 'browser-edge', 'server-edge'), true) ? $ab_mode : 'hybrid-auto';
 
@@ -1505,6 +1602,7 @@ class Scribd_Downloader_Pro {
             'remoteApiUrl'         => rtrim($settings['remote_api_url'], '/'),
             'remoteApiKey'         => $settings['remote_api_key'],
             'pdfPageSize'          => $settings['pdf_page_size'],
+            'pdfQuality'           => isset($settings['pdf_quality']) ? $settings['pdf_quality'] : 'hd',
             'fetchBtnText'         => $settings['fetch_btn_text'],
             'downloadBtnText'      => $settings['download_btn_text'],
             'fetchBtnAdUrl'        => $settings['fetch_btn_ad_url'],
@@ -2014,6 +2112,15 @@ class Scribd_Downloader_Pro {
                                     <select name="<?php echo esc_attr($this->option_name); ?>[pdf_page_size]">
                                         <option value="A4" <?php selected($s['pdf_page_size'], 'A4'); ?>>A4 Standard (210 × 297 mm)</option>
                                         <option value="LETTER" <?php selected($s['pdf_page_size'], 'LETTER'); ?>>US Letter (215.9 × 279.4 mm)</option>
+                                    </select>
+                                </td>
+                            </tr>
+                            <tr>
+                                <th scope="row"><label>PDF Image Quality Mode</label></th>
+                                <td>
+                                    <select name="<?php echo esc_attr($this->option_name); ?>[pdf_quality]">
+                                        <option value="hd" <?php selected(isset($s['pdf_quality']) ? $s['pdf_quality'] : 'hd', 'hd'); ?>>HD Original Lossless (Sharpest Text, PNG/JPG Native)</option>
+                                        <option value="balanced" <?php selected(isset($s['pdf_quality']) ? $s['pdf_quality'] : 'hd', 'balanced'); ?>>Balanced Fast (Smaller File Size, q=85)</option>
                                     </select>
                                 </td>
                             </tr>

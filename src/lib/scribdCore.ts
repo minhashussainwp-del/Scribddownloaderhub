@@ -653,12 +653,14 @@ function inspectValidImageFormat(bytes: Uint8Array): 'jpg' | 'png' | null {
 
 export async function fetchPageImageBytes(
   imageUrl: string,
-  useClientProxyEndpoint = false
+  useClientProxyEndpoint = false,
+  quality: 'hd' | 'balanced' = 'hd'
 ): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
   const cleanUrl = imageUrl
     .replace(/^http:\/\/html\.scribd\.com\//i, 'https://html.scribdassets.com/')
     .replace(/^http:\/\//i, 'https://');
-  const cached = IMAGE_BYTE_CACHE.get(cleanUrl);
+  const cacheKey = `${quality}:${cleanUrl}`;
+  const cached = IMAGE_BYTE_CACHE.get(cacheKey);
   if (cached) return cached;
 
   const fetchCandidate = async (
@@ -667,7 +669,7 @@ export async function fetchPageImageBytes(
   ): Promise<{ bytes: Uint8Array; isPng: boolean }> => {
     const resp = await fetch(url, {
       headers: withHeaders ? getRandomHeaders(cleanUrl) : undefined,
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(3500)
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf = await resp.arrayBuffer();
@@ -679,22 +681,41 @@ export async function fetchPageImageBytes(
     return { bytes, isPng: format === 'png' };
   };
 
-  const candidates: Promise<{ bytes: Uint8Array; isPng: boolean }>[] = [
-    fetchCandidate(`https://wsrv.nl/?url=${encodeURIComponent(cleanUrl)}&output=jpg&q=92`, false),
-    fetchCandidate(cleanUrl, typeof window === 'undefined')
-  ];
+  const isPngUrl = /\.png(?:[?#]|$)/i.test(cleanUrl);
+  const wsrvUrl =
+    quality === 'balanced'
+      ? `https://wsrv.nl/?url=${encodeURIComponent(cleanUrl)}&output=jpg&q=85`
+      : isPngUrl
+        ? `https://wsrv.nl/?url=${encodeURIComponent(cleanUrl)}&output=png`
+        : `https://wsrv.nl/?url=${encodeURIComponent(cleanUrl)}&q=100`;
+
+  // In 'hd' mode prefer raw original bytes first so PNG text scans stay lossless
+  const orderedFallbacks: Array<{ url: string; withHeaders: boolean }> =
+    quality === 'balanced'
+      ? [{ url: wsrvUrl, withHeaders: false }, { url: cleanUrl, withHeaders: typeof window === 'undefined' }]
+      : [{ url: cleanUrl, withHeaders: typeof window === 'undefined' }];
 
   if (useClientProxyEndpoint) {
-    candidates.push(fetchCandidate(`/api/proxy-asset?url=${encodeURIComponent(cleanUrl)}`, false));
+    orderedFallbacks.push({
+      url: `/api/proxy-asset?url=${encodeURIComponent(cleanUrl)}`,
+      withHeaders: false
+    });
+  }
+  if (quality === 'hd') {
+    orderedFallbacks.push({ url: wsrvUrl, withHeaders: false });
   }
 
-  try {
-    const winner = await Promise.any(candidates);
-    IMAGE_BYTE_CACHE.set(cleanUrl, winner);
-    return winner;
-  } catch {
-    return null;
+  for (const candidate of orderedFallbacks) {
+    try {
+      const result = await fetchCandidate(candidate.url, candidate.withHeaders);
+      IMAGE_BYTE_CACHE.set(cacheKey, result);
+      return result;
+    } catch {
+      // try next source
+    }
   }
+
+  return null;
 }
 
 export async function generateDocumentPdf(
@@ -703,6 +724,7 @@ export async function generateDocumentPdf(
     includeCoverPage?: boolean;
     includeMetadataFooter?: boolean;
     pageSize?: 'A4' | 'LETTER';
+    pdfQuality?: 'hd' | 'balanced';
     useClientProxy?: boolean;
     onProgress?: (currentPage: number, totalPages: number) => void;
   }
@@ -800,7 +822,11 @@ export async function generateDocumentPdf(
 
         let imgData: { bytes: Uint8Array; isPng: boolean } | null = null;
         if (targetImageUrl) {
-          imgData = await fetchPageImageBytes(targetImageUrl, options?.useClientProxy);
+          imgData = await fetchPageImageBytes(
+            targetImageUrl,
+            options?.useClientProxy,
+            options?.pdfQuality || 'hd'
+          );
         }
 
         preparedPages[globalIdx] = {
@@ -829,43 +855,17 @@ export async function generateDocumentPdf(
 
         if (embeddedImg.width > 10 && embeddedImg.height > 10) {
           const imgRatio = embeddedImg.height / embeddedImg.width;
-          const pageW = defaultWidth;
-          const pageH = Math.max(defaultHeight, Math.round(pageW * imgRatio));
+          const isLandscape = embeddedImg.width > embeddedImg.height;
+          const pageW = isLandscape ? Math.max(defaultWidth, defaultHeight) : defaultWidth;
+          const pageH = Math.max(200, Math.round(pageW * imgRatio));
 
           const page = pdfDoc.addPage([pageW, pageH]);
-          const scale = Math.min(pageW / embeddedImg.width, pageH / embeddedImg.height);
-          const drawW = embeddedImg.width * scale;
-          const drawH = embeddedImg.height * scale;
-
           page.drawImage(embeddedImg, {
-            x: (pageW - drawW) / 2,
-            y: (pageH - drawH) / 2,
-            width: drawW,
-            height: drawH
+            x: 0,
+            y: 0,
+            width: pageW,
+            height: pageH
           });
-
-          const hasRealExtractedText =
-            item.text &&
-            item.text.trim().length > 20 &&
-            !item.text.startsWith(`Page ${item.pageNumber} —`);
-
-          if (item.imgData.bytes.byteLength < 45000 && hasRealExtractedText) {
-            let textY = pageH - margin - 20;
-            const lines = wrapText(item.text, fontRegular, 10, contentWidth);
-            for (const line of lines.slice(0, 44)) {
-              if (textY < margin) break;
-              if (line.trim()) {
-                page.drawText(line, {
-                  x: margin,
-                  y: textY,
-                  size: 10,
-                  font: fontRegular,
-                  color: rgb(0.06, 0.09, 0.15)
-                });
-              }
-              textY -= 14;
-            }
-          }
 
           imageEmbedded = true;
         }

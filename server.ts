@@ -358,6 +358,10 @@ async function startServer() {
       const pageSize = ((req.body?.pageSize || req.query.pageSize || 'A4') as string).toUpperCase() === 'LETTER'
         ? 'LETTER'
         : 'A4';
+      const pdfQuality: 'hd' | 'balanced' =
+        ((req.body?.quality || req.query.quality || 'hd') as string).toLowerCase() === 'balanced'
+          ? 'balanced'
+          : 'hd';
 
       if (!url) {
         res.status(400).json({
@@ -371,7 +375,8 @@ async function startServer() {
       const pdfBytes = await generateDocumentPdf(doc, {
         includeCoverPage: false,
         includeMetadataFooter: false,
-        pageSize
+        pageSize,
+        pdfQuality
       });
 
       const safeFilename =

@@ -97,11 +97,7 @@ function detectInitialRouteFromUrl(): ActiveRoute {
     if (slug) return { view: 'custom-page', slug };
   }
 
-  if (searchParams.has('site') || hash === 'site') {
-    return { view: 'home' };
-  }
-
-  // Open Admin Panel directly in Live Preview by default so user can immediately access WP Plugin (.zip) & Admin Settings
+  // Open Admin Panel directly in Live Preview
   return { view: 'admin' };
 }
 
@@ -1003,8 +999,21 @@ export default function App() {
 
           </nav>
 
-          {/* Right Action Controls: Rounded Pill Language Switcher (🇺🇸 EN ⌄) + Hamburger Menu (☰) */}
+          {/* Right Action Controls: Admin Panel Quick Button + Rounded Pill Language Switcher + Hamburger Menu */}
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setIsAdminAuth(true);
+                setRoute({ view: 'admin' });
+              }}
+              className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              title="Open KMG Admin Panel & WordPress Plugin (.zip)"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Admin Panel</span>
+            </button>
+
             {/* Rounded Pill Language Switcher matching design */}
             {readingAndLayout.showLanguageDropdownInHeader &&
               enabledLanguages.length > 0 && (
@@ -1552,7 +1561,15 @@ export default function App() {
                             {activePage.imageUrl ? (
                               <div className="max-h-[380px] overflow-hidden flex items-center justify-center">
                                 <img
-                                  src={`https://wsrv.nl/?url=${encodeURIComponent(activePage.imageUrl)}&output=jpg`}
+                                  src={activePage.imageUrl}
+                                  onError={(e) => {
+                                    const el = e.currentTarget;
+                                    if (!el.dataset.wsrvFallback) {
+                                      el.dataset.wsrvFallback = '1';
+                                      const isPng = /\.png(?:[?#]|$)/i.test(activePage.imageUrl || '');
+                                      el.src = `https://wsrv.nl/?url=${encodeURIComponent(activePage.imageUrl || '')}${isPng ? '&output=png' : '&q=100'}`;
+                                    }
+                                  }}
                                   alt={`Preview of Page ${activePage.pageNumber}`}
                                   className="max-h-[380px] w-auto object-contain rounded border border-white/20 shadow-2xl transition-transform"
                                 />
@@ -1903,7 +1920,15 @@ export default function App() {
                               >
                                 {slide.imageUrl ? (
                                   <img
-                                    src={`https://wsrv.nl/?url=${encodeURIComponent(slide.imageUrl)}&output=jpg`}
+                                    src={slide.imageUrl}
+                                    onError={(e) => {
+                                      const el = e.currentTarget;
+                                      if (!el.dataset.wsrvFallback) {
+                                        el.dataset.wsrvFallback = '1';
+                                        const isPng = /\.png(?:[?#]|$)/i.test(slide.imageUrl || '');
+                                        el.src = `https://wsrv.nl/?url=${encodeURIComponent(slide.imageUrl || '')}${isPng ? '&output=png' : '&q=100'}`;
+                                      }
+                                    }}
                                     alt={`Page ${slide.pageNumber}`}
                                     className="max-h-[520px] w-auto object-contain rounded shadow-2xl border border-slate-700 bg-white"
                                   />
@@ -1999,7 +2024,15 @@ export default function App() {
                             {page.imageUrl && (
                               <div className="flex justify-center">
                                 <img
-                                  src={`https://wsrv.nl/?url=${encodeURIComponent(page.imageUrl)}&output=jpg`}
+                                  src={page.imageUrl}
+                                  onError={(e) => {
+                                    const el = e.currentTarget;
+                                    if (!el.dataset.wsrvFallback) {
+                                      el.dataset.wsrvFallback = '1';
+                                      const isPng = /\.png(?:[?#]|$)/i.test(page.imageUrl || '');
+                                      el.src = `https://wsrv.nl/?url=${encodeURIComponent(page.imageUrl || '')}${isPng ? '&output=png' : '&q=100'}`;
+                                    }
+                                  }}
                                   alt={`Page ${page.pageNumber} of ${currentDoc.pages.length}`}
                                   loading="lazy"
                                   referrerPolicy="no-referrer"

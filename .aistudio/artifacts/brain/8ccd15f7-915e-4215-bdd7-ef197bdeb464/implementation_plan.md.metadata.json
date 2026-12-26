@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan for Sidebar Page Language Variations & Frontend Switcher Integration: adds a dedicated right-hand variations sidebar in the Page & Blog editor to seamlessly create, clone, switch, and manage multi-language versions of any page, connected with the frontend language switcher with fallback notice.",
-  "updatedAt": "2026-10-18T03:55:32.398286988Z",
-  "requestFeedback": true,
-  "userFacing": true
-}
